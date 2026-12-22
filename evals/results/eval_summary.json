@@ -1,0 +1,241 @@
+{
+  "deterministic_token_counts": true,
+  "latency": {
+    "fact_counts": [
+      100,
+      1000,
+      5000
+    ],
+    "iterations": 50,
+    "rows": [
+      {
+        "active_facts": 100,
+        "assemble_context": {
+          "p50_ms": 2.114,
+          "p95_ms": 2.161,
+          "samples": 50
+        },
+        "facts": 100,
+        "lookup": {
+          "p50_ms": 1.201,
+          "p95_ms": 1.235,
+          "samples": 50
+        },
+        "lookup_plus_assemble": {
+          "p50_ms": 3.312,
+          "p95_ms": 3.382,
+          "samples": 50
+        }
+      },
+      {
+        "active_facts": 1000,
+        "assemble_context": {
+          "p50_ms": 13.093,
+          "p95_ms": 13.253,
+          "samples": 50
+        },
+        "facts": 1000,
+        "lookup": {
+          "p50_ms": 12.173,
+          "p95_ms": 13.068,
+          "samples": 50
+        },
+        "lookup_plus_assemble": {
+          "p50_ms": 25.292,
+          "p95_ms": 26.301,
+          "samples": 50
+        }
+      },
+      {
+        "active_facts": 5000,
+        "assemble_context": {
+          "p50_ms": 59.313,
+          "p95_ms": 62.448,
+          "samples": 50
+        },
+        "facts": 5000,
+        "lookup": {
+          "p50_ms": 61.072,
+          "p95_ms": 74.768,
+          "samples": 50
+        },
+        "lookup_plus_assemble": {
+          "p50_ms": 120.628,
+          "p95_ms": 134.289,
+          "samples": 50
+        }
+      }
+    ]
+  },
+  "memory_checks": {
+    "checks": [
+      {
+        "detail": "active asking_price=106995, superseded_events=1",
+        "name": "price_supersede",
+        "passed": true
+      },
+      {
+        "detail": "active_facts=0, contradicted_events=3",
+        "name": "sold_listing_contradiction_cascade",
+        "passed": true
+      },
+      {
+        "detail": "promoted_events=3, generations=['canon', 'canon', 'canon']",
+        "name": "canon_promotion",
+        "passed": true
+      },
+      {
+        "detail": "expired=2, active=1, remaining=['specs']",
+        "name": "ttl_expiry",
+        "passed": true
+      },
+      {
+        "detail": "evicted=1, remaining=['listing:strong']",
+        "name": "low_confidence_eviction",
+        "passed": true
+      },
+      {
+        "detail": "resumed_events=1, cycles_after_resume=2, units_match=True",
+        "name": "crash_resume_recovery",
+        "passed": true
+      }
+    ],
+    "pass_rate": 1.0,
+    "passed": 6,
+    "total": 6
+  },
+  "mode": "MOCK=1",
+  "ok": true,
+  "token_budget": 6000,
+  "token_comparison": {
+    "lethe": {
+      "cycles": 4,
+      "facts": {
+        "fact_contradicted": 8,
+        "fact_created": 36,
+        "fact_evicted": 0,
+        "fact_expired": 0,
+        "fact_promoted": 30,
+        "fact_superseded": 4
+      },
+      "facts_active": 30,
+      "llm_calls": 57,
+      "token_budget": 6000,
+      "tokens": {
+        "budget_compliance": true,
+        "calls": 57,
+        "final": 3245,
+        "first": 883,
+        "max": 3304,
+        "over_budget": 0,
+        "p50": 583,
+        "p95": 3224.2,
+        "tokens": [
+          883,
+          556,
+          583,
+          603,
+          448,
+          467,
+          450,
+          466,
+          297,
+          588,
+          446,
+          464,
+          447,
+          467,
+          3251,
+          1944,
+          556,
+          583,
+          588,
+          603,
+          693,
+          467,
+          689,
+          466,
+          692,
+          464,
+          686,
+          467,
+          3304,
+          1944,
+          564,
+          583,
+          588,
+          603,
+          688,
+          466,
+          689,
+          466,
+          692,
+          464,
+          686,
+          467,
+          3219,
+          1972,
+          564,
+          583,
+          596,
+          603,
+          604,
+          466,
+          689,
+          466,
+          687,
+          463,
+          686,
+          467,
+          3245
+        ],
+        "within_budget": 57
+      },
+      "units_limit": 4
+    },
+    "naive": {
+      "llm_calls": 24,
+      "steps": 24,
+      "token_budget": 6000,
+      "tokens": {
+        "budget_compliance": false,
+        "calls": 24,
+        "final": 10045,
+        "first": 532,
+        "max": 10045,
+        "over_budget": 11,
+        "p50": 5287,
+        "p95": 9477.3,
+        "tokens": [
+          532,
+          1071,
+          1129,
+          1688,
+          2201,
+          2740,
+          2798,
+          3357,
+          3873,
+          4412,
+          4470,
+          5029,
+          5545,
+          6084,
+          6142,
+          6701,
+          7217,
+          7756,
+          7814,
+          8373,
+          8889,
+          9428,
+          9486,
+          10045
+        ],
+        "within_budget": 13
+      },
+      "units_limit": 4
+    }
+  },
+  "units_limit": 4
+}
