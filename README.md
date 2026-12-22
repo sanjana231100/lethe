@@ -194,6 +194,7 @@ From the repository root:
 .venv/bin/python -m baseline.naive_agent --steps 24
 .venv/bin/uvicorn dashboard.app:app --port 8000   # http://localhost:8000
 .venv/bin/python -m pytest -q
+MOCK=1 .venv/bin/python evals/run_eval.py
 ```
 
 `once`, `run`, `resume`, and `status` accept `--quiet` to hide per-event console lines.
@@ -238,7 +239,9 @@ Commands in this README are run from the repository root. That is the tree the r
 ├── fixtures/nimble/listings.json
 ├── missions/rv_pricing.yaml     sample mission
 ├── rawtree/README.md            table layout and example SQL
-├── tests/                       GC rules, context budget, resume
+├── tests/                       GC rules, context budget, resume, eval checks
+├── evals/                       offline eval and latency suite
+├── .github/workflows/ci.yml     pytest and MOCK=1 eval on push and pull request
 └── lethe/                       importable package
     ├── config.py
     ├── models.py
@@ -252,19 +255,50 @@ Commands in this README are run from the repository root. That is the tree the r
 
 The repository also contains a nested snapshot under `lethe/` (`lethe/lethe/`, `lethe/tests/`, `lethe/dashboard/`, and related files). `pytest` from the root collects both `tests/` and `lethe/tests/`. Prefer the root tree when running or reading the current code: several root modules have later fixes that the nested copy does not.
 
+## Evaluation
+
+The offline suite is `evals/run_eval.py`. It runs with `MOCK=1` and needs no API keys. Token counts are prompt estimates from the mock provider. Latency figures are wall-clock measurements from the run that wrote `evals/results/eval_summary.md`.
+
+Reproduce the committed numbers with:
+
+```bash
+MOCK=1 python evals/run_eval.py
+```
+
+Workload: 4 Lethe cycles, 24 naive steps, 4 units, `TOKEN_BUDGET=6000`.
+
+| series | calls | first | final | p50 | p95 | max | calls <= budget | budget compliance |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Lethe | 57 | 883 | 3245 | 583 | 3224.2 | 3304 | 57 | yes |
+| Naive | 24 | 532 | 10045 | 5287 | 9477.3 | 10045 | 13 | no |
+
+Lethe fact lifecycle over those 4 cycles: created 36, promoted 30, superseded 4, contradicted 8, evicted 0, expired 0, active at end 30.
+
+Memory, contradiction, and recovery checks: pass rate 6/6.
+
+| stored facts | lookup p50 ms | lookup p95 ms | assemble p50 ms | assemble p95 ms | lookup+assemble p50 ms | lookup+assemble p95 ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 1.201 | 1.235 | 2.114 | 2.161 | 3.312 | 3.382 |
+| 1000 | 12.173 | 13.068 | 13.093 | 13.253 | 25.292 | 26.301 |
+| 5000 | 61.072 | 74.768 | 59.313 | 62.448 | 120.628 | 134.289 |
+
+The same tables are in `evals/results/eval_summary.md`. Machine-readable output is in `evals/results/eval_summary.json`.
+
 ## Tests
 
 ```bash
 .venv/bin/python -m pytest -q
 ```
 
-The suite forces `MOCK=1`. It covers:
+The suite forces `MOCK=1`. `python -m pytest -q` currently reports 27 passed. It covers:
 
 - fact create, supersede, promote, contradict-and-cascade, audit eviction, and TTL expiry
+- conflicting price updates, sold-listing cascade after a price change, and low-confidence eviction
 - context staying under budget, ranking task units first, and truncating a huge ledger
 - resume after a process drop, Finding Card size, and the per-call token budget
+- the offline eval check functions and `evals/run_eval.py --ci`
 
-There is no CI workflow in the repository. Live Nimble, Groq, Ollama, RawTree, and FLUX paths are not covered by these tests.
+GitHub Actions workflow `.github/workflows/ci.yml` runs on push to `main` and on pull request. It installs `requirements.txt` on Python 3.12, runs `python -m pytest -q`, then `MOCK=1 python evals/run_eval.py --ci`. Live Nimble, Groq, Ollama, RawTree, and FLUX paths are not covered by these tests.
 
 ## Limitations
 
@@ -278,4 +312,4 @@ There is no CI workflow in the repository. Live Nimble, Groq, Ollama, RawTree, a
 - FLUX image generation is implemented as a client and is not part of the pricing cycle.
 - This repository has no license file.
 
-A sample live-cycle event log is checked in at `lethe/.lethe_state_live/`. It is a recorded run, not a benchmark suite.
+A sample live-cycle event log is checked in at `lethe/.lethe_state_live/`. It is a recorded run. The checked-in benchmark suite is `evals/`.
