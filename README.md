@@ -1,205 +1,281 @@
-# Lethe — agents that forget on purpose
+# Lethe
 
-> Every developer who has run a coding agent for more than an hour has watched it get slow,
-> expensive, and dumb. The transcript fills up, the tool output piles on, and the agent starts
-> re-reading its own stale history instead of doing the job. **Lethe is an agent runtime built
-> so that never happens**: the agent keeps a small, explicit working state that it edits itself,
-> everything else has an expiry date, and nothing is ever in the prompt that isn't needed for the
-> current step. It has been running the same job unattended for hours with a context that never grows.
+Lethe is a Python runtime for long-running LLM jobs. It keeps a small, explicit working state, expires observations that are no longer useful, and rebuilds every prompt from that state instead of replaying a growing transcript.
 
-Built for the Long Horizon Agents Hackathon. The workload that proves it is a real one: a
-dealership's used-vehicle pricing agent that watches the **live web market** for hours and keeps
-its recommendations current. The runtime is mission-agnostic; the mission is a YAML file.
+The included mission prices a dealership's used RV and truck inventory against live web listings. The runtime itself is mission-agnostic: the goal, comparability rules, refresh intervals, and search strategies live in a YAML file.
 
-## The problem, and the three fixes
+Default mode is fully offline (`MOCK=1`): recorded listing fixtures, a rule-based mock LLM, and a local JSONL store. Live mode can call Nimble for web search, a pluggable chat model for planning and extraction, Liquid LFM2.5 for memory scoring, and RawTree for durable state.
 
-Long-horizon agents break down over time: observations, actions, and stale context pile up until
-the growing history slows them down, costs more, and makes their own state less reliable. Lethe
-applies the three fixes directly:
+## The problem
 
-| Fix | Where it lives in Lethe |
+A long-running agent that appends every observation, tool result, and model reply eventually spends most of its context on stale history. Calls get larger, cheaper facts get harder to find, and a process crash usually means replaying the whole transcript.
+
+Lethe addresses that with three constraints that are enforced in code:
+
+| Constraint | Implementation |
 |---|---|
-| **Explicit mutable state instead of an ever-growing history** | The Mission Ledger: one ~1k-token object, rewritten every cycle, stored in RawTree. No component keeps a message list. Every LLM call is built fresh and refused above `TOKEN_BUDGET`. |
-| **Agents that edit their own working context** | The Chief only changes state through tools: `update_plan`, `record_decision`, `add_lesson`, `request_scout`, `set_recommendation`, `mark_stale`. Context assembly ranks and budgets what goes in and logs what was dropped. |
-| **A clear split between what must persist and what can be discarded** | Three tiers. *Discard*: raw web pages, gone when the scout finishes. *Expiring*: extracted facts with a TTL (a price lives 2h). *Persistent*: facts confirmed by two independent sources, plus decisions and lessons. A sold listing wipes every fact about it. |
-
-It is a real agent in the plan / act / observe / self-correct sense: it plans which units to
-check and how, acts on the web through Nimble, observes through structured Finding Cards, and
-when a strategy fails the Auditor writes a lesson and the agent changes strategy on the next
-attempt, without a human in the loop.
+| Working state stays small and explicit | A `Ledger` object is rewritten each cycle and stored as the latest `ledger_snapshot` event. No component keeps a message list. |
+| Each LLM call sees only what the current step needs | `memory/context.py` ranks and budgets the ledger, canon facts, working facts, and recent lessons. The provider layer refuses any call whose estimated input exceeds `TOKEN_BUDGET` (default 6,000). |
+| Observations have a lifetime | Facts move through scratch, working, and canon generations. Prices default to a 2 hour TTL, listing existence to 6 hours. A sold or removed listing contradicts every fact about it. |
 
 ## Architecture
 
+```mermaid
+flowchart TB
+  subgraph runtime ["runtime/loop.py"]
+    Boot["Boot or resume from store"]
+    Plan["Chief plans due units"]
+    Scout["Scouts run in parallel"]
+    Lib["Librarian writes fact versions"]
+    Audit["Auditor applies comparability rules"]
+    Retry["One retry with a different strategy"]
+    Update["Chief rewrites recommendations"]
+    GC["GC sweep: expire and evict"]
+    Snap["ledger_snapshot + flush"]
+  end
+
+  YAML["missions/rv_pricing.yaml<br/>data/inventory.csv"] --> Boot
+  Boot --> Plan
+  Plan --> Scout
+  Scout --> Nimble["tools/nimble.py<br/>live API or fixtures"]
+  Scout --> Cards["Finding Card, 200 token cap"]
+  Cards --> Lib
+  Lib --> Audit
+  Audit -->|failed| Retry
+  Retry --> Lib
+  Audit -->|passed| Update
+  Update --> GC
+  GC --> Snap
+  Snap --> Store["store: RawTree or local JSONL"]
+  Store --> Boot
+  Store --> Dash["dashboard FastAPI + static UI"]
+  Naive["baseline/naive_agent.py"] --> Store
 ```
-                 ┌──────────────────────────────────────────┐
-                 │  CHIEF (orchestrator, planner)           │
-                 │  sees: Mission Ledger + canon facts +    │
-                 │        top working facts + lessons       │
-                 │  never sees raw web data                 │
-                 └───────┬───────────────────────▲──────────┘
-             assigns tasks│                       │finding cards / verdicts
-            ┌─────────────▼─────────┐   ┌─────────┴───────────┐
-            │ SCOUTS (Nimble)       │   │ AUDITOR (critic)    │
-            │ fresh context each,   │   │ comparability rules │
-            │ parallel, disposable  │   │ + 2nd source; writes│
-            │ → Finding Card ≤200t  │   │ LESSONS on failure  │
-            └─────────────┬─────────┘   └─────────▲───────────┘
-                raw observations                  │
-            ┌─────────────▼───────────────────────┴───────────┐
-            │ LIBRARIAN (Liquid LFM2.5) = memory garbage      │
-            │ collector: facts → TTL/confidence → promote /    │
-            │ expire / evict / contradict                      │
-            └─────────────┬────────────────────────────────────┘
-                          │ events + facts (append-only)
-            ┌─────────────▼────────────────────────────────────┐
-            │ RAWTREE: lethe_events, lethe_facts → SQL queries:  │
-            │ current_ledger, active_facts, token_metrics …     │
-            └─────────────┬────────────────────────────────────┘
-                          │ read-only SQL
-            ┌─────────────▼────────────────────────────────────┐
-            │ DASHBOARD: board, token chart (Lethe vs naive),   │
-            │ fact lifecycle, GC feed, lessons, uptime          │
-            └──────────────────────────────────────────────────┘
-```
 
-### Generational memory (the core idea)
+One cycle, as implemented in `lethe/runtime/loop.py`:
 
-Modeled on JVM generational GC (`lethe/memory/librarian.py`):
+1. **Boot or resume.** Load the latest ledger and active facts from the store. A fresh run writes a `started` event. A resumed run writes `resumed`.
+2. **Chief plans.** Units that were never checked, marked stale, below the confidence threshold, or past the refresh interval are due. The Chief may dispatch scouts through tools. If the model call fails, a deterministic fallback still schedules the due units.
+3. **Scouts run in parallel**, capped by `MAX_CONCURRENT_SCOUTS`. Each scout searches, reads up to 3 pages, runs one extraction call, and returns a Finding Card. Raw page text stays inside the scout. Events keep a URL and SHA-1 pointer.
+4. **Librarian** turns each card into fact versions (`asking_price`, `specs`, `status`) and applies GC rules.
+5. **Auditor** checks year, model, trim, mileage band, listing status, and region. A failed card writes a lesson and retries once with a different strategy. A later pass is logged as `self_correction`.
+6. **Chief updates** recommendations from audited comps. Deterministic price stats suggest a number. Code clamps any recommendation to +/- `max_change_pct` of the unit's current price (12% in the sample mission).
+7. **GC sweep** expires TTL'd facts and evicts facts below confidence 0.3.
+8. The ledger is snapshotted, the store is flushed, and the loop sleeps `CYCLE_INTERVAL_SECONDS` (default 120, minimum 5).
 
-| Generation | What | Lifetime |
+Process memory is treated as disposable. The ledger and facts are re-read from the store, so a killed process can resume from the last snapshot without replaying a transcript.
+
+## Components
+
+### Mission Ledger (`lethe/models.py`)
+
+The ledger holds the mission goal, constraints, per-unit status, a short plan, recent decisions, recent lessons, and KPIs. `trim()` keeps the last 12 decisions and 15 lessons. History lives in the event stream, not in the prompt.
+
+The Chief edits the ledger only through tools: `update_plan`, `record_decision`, `add_lesson`, `request_scout`, `request_audit`, `set_recommendation`, `mark_stale`. Invalid tool calls are logged as `tool_error` and do not stop the cycle. `request_audit` is accepted and ignored because every card is audited in the loop.
+
+### Generational memory (`lethe/memory/librarian.py`)
+
+| Generation | What it holds | Lifetime |
 |---|---|---|
-| **scratch** | raw pages inside a Scout | dies with the Scout; only `url + sha1` is archived in events |
-| **working** | facts the Librarian extracted (`asking_price`, `specs`, `status` per listing) | TTL (price 2h, specs 6h) |
-| **canon** | facts confirmed by **≥2 independent observations** (different URL, or the same URL ≥10 min apart, or an audit with a second source), plus decisions, mission spec, lessons | until contradicted |
+| scratch | Raw pages inside a scout | Discarded when the scout finishes |
+| working | Facts extracted from a Finding Card | TTL from the mission file, or from the librarian model in live mode |
+| canon | Facts confirmed by a second independent observation, or accepted by an audit with a second source | Until contradicted, evicted, or expired. Canon TTLs are doubled on promotion. |
 
-Transitions (every one is an event): `fact_created`, `fact_superseded` (new price replaces old;
-history stays in events only), `fact_promoted`, `fact_contradicted` (a listing marked *sold*
-kills every fact about it, cascading to the old price), `fact_evicted` (audit rejection or low
-confidence), `fact_expired` (TTL, by the GC sweep).
+Two observations count as independent when they come from different URLs, or from the same URL at least 10 minutes apart.
+
+Every transition is an event: `fact_created`, `fact_superseded`, `fact_promoted`, `fact_contradicted`, `fact_evicted`, `fact_expired`. A new price supersedes the old value. The previous version remains in events only.
+
+In live mode the librarian calls Liquid LFM2.5 (Ollama by default) to assign TTL and confidence. The model cannot delete a live listing on its own: a contradiction is applied only when the observation itself says the listing is sold or removed. If the librarian call fails, mission defaults are used so the observation is not dropped.
 
 ### Context assembly (`lethe/memory/context.py`)
 
-Each Chief call gets a **ranked, budgeted slice**: ledger (always) → canon facts for the task →
-top-K working facts by `relevance × recency × confidence` → last N lessons. Anything over
-budget is dropped by priority, and a `context_assembled` event logs what was included and
-dropped. The provider layer refuses any call over `TOKEN_BUDGET` (default 6,000 input tokens)
-and logs the real token count of every call.
+Each Chief call gets a ranked slice:
 
-### The Mission Ledger (`lethe/models.py: Ledger`)
+1. Compact ledger (always). If the ledger is too large, units outside the current task are dropped.
+2. Canon facts for the units in the current task.
+3. Working facts, top-K by relevance x recency x confidence (default K = 40).
+4. The last 6 lessons.
 
-One structured object, **rewritten each cycle** and stored as the latest `ledger_snapshot`
-event. The Chief edits it only through tools: `update_plan`, `record_decision`, `add_lesson`,
-`request_scout(unit_id, strategy)`, `set_recommendation(unit_id, price, reasoning, confidence)`,
-`mark_stale(unit_id)`. Guardrails in code cap any recommendation at ±12% per cycle.
+Anything over budget is dropped by that priority. A `context_assembled` event records what was included and what was dropped. Token counts use `tiktoken` (`cl100k_base`), with a character-length fallback if tiktoken is unavailable.
 
-### One cycle (`lethe/runtime/loop.py`)
+### Agents
 
-1. **Boot/resume** — latest ledger + active facts from RawTree SQL queries (`resumed` event with ms).
-2. **Chief plans** — units due (never checked, stale, low confidence, refresh interval); picks a
-   strategy per unit that lessons haven't ruled out.
-3. **Scouts** run in parallel (asyncio semaphore): Nimble search → read top pages → one
-   fresh-context extraction call → Finding Card (≤200 tokens on the wire).
-4. **Librarian** turns every card into fact versions, with TTL/confidence from Liquid LFM2.5.
-5. **Auditor** checks comparability (year ±1, model/trim, mileage band, region radius, status) and
-   a second source. Fail → lesson + **an immediate retry with a different strategy**; success
-   after a retry is logged as `self_correction`.
-6. **Chief updates** recommendations from audited comps (deterministic price stats + LLM
-   reasoning), rewrites the ledger, snapshot.
-7. **GC sweep** — expire TTLs, evict low-confidence facts, emit metrics.
-8. Sleep `CYCLE_INTERVAL_SECONDS` (default 120). Repeat, unattended, for hours.
+- **Chief** (`lethe/agents/chief.py`): planner and orchestrator. It never receives raw page text.
+- **Scout** (`lethe/agents/scout.py`): disposable worker with a fresh context. Page text is cleaned and capped at 650 tokens per page before extraction. Finding Cards are trimmed until the compact wire form is at most 200 tokens.
+- **Auditor** (`lethe/agents/auditor.py`): comparability rules are code. The LLM only rewrites the reasoning and lesson text. Pass requires at least `min(min_comps_for_verified, 2)` accepted comps. The sample mission sets `min_comps_for_verified` to 3, so 2 accepted comps can still pass.
 
-## Sponsor tools
+### LLM providers (`lethe/llm/`)
 
-| Sponsor | Component | Role |
+`LLM_PROVIDER` selects the Chief, Scout, and Auditor model when `MOCK=0`:
+
+| Value | Default model | Notes |
 |---|---|---|
-| **Nimble** | Scouts | real-time web search (`POST sdk.nimbleway.com/v2/search`, `full_content`) + page extraction (`/v2/extract`, markdown) of live vehicle listings — `lethe/tools/nimble.py`, `nimble_api.py` |
-| **Liquid AI** | Librarian | LFM2.5-1.2B-Instruct running locally via Ollama (`hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF`, JSON mode, model-card sampling) assigns TTL + confidence per fact and flags contradictions on **every** observation — `lethe/llm/ollama.py`, `lethe/memory/librarian.py` |
-| **RawTree** | State + observability | schema-free tables `lethe_events` + `lethe_facts`, batched inserts with retry (`POST /v1/tables/{table}`), 8 read-only SQL queries (`lethe/store/rawtree_sql.py`) for boot/resume and every dashboard panel — `lethe/store/rawtree.py`, `rawtree/README.md` |
-| **Black Forest Labs** (stretch) | Visual worker | FLUX.2 [pro] hero image for repriced units — `lethe/tools/flux.py` |
+| `openai` | `gpt-4.1-mini` | OpenAI Chat Completions |
+| `groq` | Chief `openai/gpt-oss-120b`, scout `qwen/qwen3.8-27b`, auditor `openai/gpt-oss-20b` | Roles can use separate models and rate-limit buckets |
+| `openrouter` | `openai/gpt-4.1-mini` | OpenAI-compatible |
+| `anthropic` | `claude-sonnet-5` | Messages API |
+| `liquid` | `LIQUID_MODEL` | Same path as the librarian |
+| `mock` | rule-based | Used automatically when `MOCK=1` |
 
-Chief / Auditor / Scout-extraction LLM is pluggable: `LLM_PROVIDER=openai|anthropic|openrouter|liquid|mock`.
+Override the shared model with `LLM_MODEL`. On Groq, `LLM_SCOUT_MODEL` and `LLM_AUDITOR_MODEL` override the per-role defaults. The OpenAI-compatible client waits on `x-ratelimit-remaining-tokens` before a call that would not fit.
 
-## Run it
+The librarian uses `LIQUID_BASE_URL` and `LIQUID_MODEL`. A localhost URL on port 11434 talks to Ollama. Any other base URL uses the OpenAI-compatible client and `LIQUID_API_KEY`.
+
+### Tools and store
+
+- **Nimble** (`lethe/tools/nimble.py`, `nimble_api.py`): `POST https://sdk.nimbleway.com/v2/search` and `/extract`. Without `NIMBLE_API_KEY`, or when `MOCK=1`, scouts replay `fixtures/nimble/listings.json`. The fixture market changes by cycle: new comps appear, some prices drop, some listings sell, and `facebook.com` / `craigslist.org` always return 403.
+- **RawTree** (`lethe/store/rawtree.py`, `rawtree_sql.py`): append-only tables `lethe_events` and `lethe_facts`. Tables are created on first insert. Reads are ClickHouse-style SQL through `POST /v1/query`. See `rawtree/README.md`.
+- **Local JSONL** (`lethe/store/local.py`): mock stand-in that writes `.lethe_state/events.jsonl` and `facts.jsonl` and reimplements the same queries in Python.
+- **FLUX** (`lethe/tools/flux.py`): a client for Black Forest Labs image generation, plus a mock SVG writer. The pricing loop does not call it.
+
+### Dashboard and baseline
+
+`dashboard/app.py` is a FastAPI app that serves `dashboard/static/index.html` and proxies store queries. The page polls every 5 seconds and shows run stats, a unit board, input tokens per LLM call (Lethe vs the naive baseline), fact lifecycle counts, a memory feed, and lessons.
+
+`baseline/naive_agent.py` runs the same mission with an append-only history. It logs token counts under `agent="naive"` and run id `naive-<RUN_ID>` so the dashboard can plot both series. It stops at `--steps` (default 24) or when a prompt would exceed `--max-tokens` (default 120,000). Page text is truncated to `NAIVE_PAGE_TOKENS` (default 350).
+
+## Setup
+
+Python 3.12 was used to verify the commands below. The repo does not pin a Python version.
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env          # MOCK=1 by default: fully offline
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env
+```
+
+`.env.example` sets `MOCK=1`, so a first run needs no API keys. Settings are loaded from the environment and from `.env` at the repository root.
+
+### Environment variables
+
+Names only. Do not commit real values.
+
+| Variable | Role |
+|---|---|
+| `MOCK` | `1` (default) runs offline. `0` enables live providers. |
+| `RUN_ID` | Isolates one run in the store. Default `dev`. |
+| `CYCLE_INTERVAL_SECONDS` | Sleep between cycles. Default `120`. |
+| `TOKEN_BUDGET` | Max estimated input tokens per LLM call. Default `6000`. |
+| `MAX_CONCURRENT_SCOUTS` | Parallel scout cap. Default `3`. |
+| `UNITS_LIMIT` | How many inventory rows to load. Default `4`. The CSV has 10 units. |
+| `MISSION_FILE` | Mission YAML path relative to the repo root. Default `missions/rv_pricing.yaml`. |
+| `STATE_DIR` | Local JSONL directory. Default `.lethe_state`. |
+| `LLM_PROVIDER` | `openai`, `groq`, `anthropic`, `openrouter`, `liquid`, or `mock`. |
+| `LLM_MODEL` | Optional model override for Chief / Scout / Auditor. |
+| `LLM_SCOUT_MODEL` | Optional Groq scout model. |
+| `LLM_AUDITOR_MODEL` | Optional Groq auditor model. |
+| `OPENAI_API_KEY` | Required for live `openai`. |
+| `GROQ_API_KEY` | Required for live `groq`. |
+| `ANTHROPIC_API_KEY` | Required for live `anthropic`. |
+| `OPENROUTER_API_KEY` | Required for live `openrouter`. |
+| `LIQUID_BASE_URL` | Librarian endpoint. Default `http://localhost:11434`. |
+| `LIQUID_MODEL` | Default `hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF`. |
+| `LIQUID_API_KEY` | Used when the librarian is not on local Ollama. |
+| `NIMBLE_API_KEY` | Live web search and extract. Missing key falls back to fixtures. |
+| `RAWTREE_API_KEY` | Live state store. Missing key falls back to local JSONL. |
+| `RAWTREE_API_URL` | Default `https://api.rawtree.com`. |
+| `TINYBIRD_TOKEN` | Accepted as a fallback if `RAWTREE_API_KEY` is empty. |
+| `BFL_API_KEY` | Used only by the unused FLUX client. |
+| `NAIVE_PAGE_TOKENS` | Page slice size for the naive baseline. Default `350`. |
+| `INVENTORY_FILE` | Present in settings, unused. Inventory path comes from the mission YAML. |
+
+When `MOCK=0`, Nimble and RawTree still fall back to their offline stand-ins if the matching key is empty. The Chief / Scout / Auditor provider does **not** fall back: a live provider with a missing key will fail the call.
+
+### Run
+
+From the repository root:
+
+```bash
 .venv/bin/python -m lethe.runtime.main once       # one cycle, prints the ledger
-.venv/bin/python -m lethe.runtime.main run        # unattended loop (Ctrl-C / kill -9 any time)
+.venv/bin/python -m lethe.runtime.main run        # loop until Ctrl-C or SIGTERM
 .venv/bin/python -m lethe.runtime.main resume     # same as run: boots from the store
-.venv/bin/python -m lethe.runtime.main status
-.venv/bin/python -m baseline.naive_agent --steps 24   # the append-everything baseline
-.venv/bin/uvicorn dashboard.app:app --port 8000       # http://localhost:8000
-.venv/bin/python -m pytest -q                         # GC rules, context budget, resume
+.venv/bin/python -m lethe.runtime.main status     # config, run_stats, current ledger
+.venv/bin/python -m lethe.runtime.main reset      # delete the local JSONL directory
+.venv/bin/python -m baseline.naive_agent --steps 24
+.venv/bin/uvicorn dashboard.app:app --port 8000   # http://localhost:8000
+.venv/bin/python -m pytest -q
 ```
 
-### Going live
+`once`, `run`, `resume`, and `status` accept `--quiet` to hide per-event console lines.
 
-Groq's free tier allows 8k tokens/min per model, so roles run on separate models (chief `openai/gpt-oss-120b`,
-scouts `qwen/qwen3.8-27b`, auditor `openai/gpt-oss-20b`; override with `LLM_MODEL`, `LLM_SCOUT_MODEL`,
-`LLM_AUDITOR_MODEL`) and a per-model rate gate waits instead of tripping 429s.
-
-
-1. **RawTree**: put your cluster key in `.env` as `RAWTREE_API_KEY` (tables auto-create on first
-   insert; see `rawtree/README.md`).
-2. **Nimble**: `NIMBLE_API_KEY` from the Nimble dashboard.
-3. **Liquid**: `brew install ollama && ollama pull hf.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF` (keep
-   `LIQUID_BASE_URL=http://localhost:11434`).
-4. **Chief LLM**: `LLM_PROVIDER=groq` + `GROQ_API_KEY` (default model `openai/gpt-oss-120b`), or openai / anthropic / openrouter.
-5. `MOCK=0 RUN_ID=demo .venv/bin/python -m lethe.runtime.main run`
-
-Any integration without a key silently falls back to its mock, so partial setups still run.
-
-### The kill -9 demo
+To resume after a hard kill:
 
 ```bash
-RUN_ID=demo .venv/bin/python -m lethe.runtime.main run     # in one terminal
-kill -9 $(pgrep -f "lethe.runtime.main run")                 # in another
-RUN_ID=demo .venv/bin/python -m lethe.runtime.main resume   # back in ~1s; look for the `resumed` event
+RUN_ID=demo .venv/bin/python -m lethe.runtime.main run
+# in another terminal:
+kill -9 $(pgrep -f "lethe.runtime.main run")
+RUN_ID=demo .venv/bin/python -m lethe.runtime.main resume
 ```
 
-## Metrics
+Look for a `resumed` event. Resume restores the last completed `ledger_snapshot`. Work from an in-flight cycle is not replayed.
 
-Live cycle (Nimble + Groq + Liquid, 3 units): 17 LLM calls, max input 2,876 tokens, 0 errors, one
-self-correction (U03: `broad` → 0 priced comps → lesson → `rvtrader` → 3 comps → recommendation).
+### Live mode
 
-Mock run, 4 units:
+1. Set `MOCK=0`.
+2. Set `LLM_PROVIDER` and the matching API key.
+3. Optionally set `NIMBLE_API_KEY` for live listings.
+4. Optionally set `RAWTREE_API_KEY` for RawTree. Otherwise state stays in local JSONL.
+5. For the librarian, run Ollama and pull the model in `LIQUID_MODEL`, or point `LIQUID_BASE_URL` at a hosted OpenAI-compatible endpoint and set `LIQUID_API_KEY`.
 
-| | Lethe | Naive baseline |
-|---|---|---|
-| input tokens, call 1 | ~0.9k | ~0.5k |
-| input tokens, call 24 | ~3.4k | ~10.2k and climbing linearly |
-| max context over 4 cycles (71 calls) | 3.5k (budget 6k) | unbounded |
-| facts: created / promoted / superseded / contradicted / evicted | live on the dashboard | n/a |
-
-Cost estimate on the dashboard uses a blended $0.40/M input, $1.60/M output.
-
-## Repo layout
-
-```
-lethe/
-  config.py, models.py           settings; Fact / FindingCard / Ledger / Event / AuditVerdict
-  llm/                           provider interface + openai-compatible / anthropic / ollama (Liquid) / mock
-  tools/nimble.py, nimble_api.py Nimble v2 client + recorded-fixture mock;  tools/flux.py (stretch)
-  store/rawtree.py, rawtree_sql.py, local.py   RawTree insert + SQL reader; JSONL mirror with the same queries
-  memory/librarian.py            generational GC rules;  memory/context.py budgeted assembly;  pricing.py
-  agents/chief.py, scout.py, auditor.py
-  runtime/loop.py, main.py, events.py, mission.py
-baseline/naive_agent.py          append-everything baseline (agent="naive")
-rawtree/                         table layout + handy SQL
-dashboard/                       FastAPI + single-page UI (6 panels, 5s refresh)
-missions/rv_pricing.yaml         the mission is config; data/inventory.csv seed units
-fixtures/nimble/listings.json    recorded market that evolves per cycle (price drops, SOLD, new comps, a blocked source)
-tests/                           GC rules, context budget, resume-from-state, card/token budgets
+```bash
+MOCK=0 RUN_ID=demo LLM_PROVIDER=groq .venv/bin/python -m lethe.runtime.main run
 ```
 
-## 3-minute demo
+Use a new `RUN_ID` when you want a clean RawTree history. RawTree writes are append-only.
 
-1. *"You've all watched a coding agent get slower and dumber after an hour. That's the history
-   growing. Lethe is a runtime where that can't happen."*
-2. Dashboard hero: running since HH:MM, N cycles, N pages, max context X tokens.
-3. Token chart: naive climbing, Lethe flat. Two sentences on scratch → working → canon.
-4. `kill -9` live → `resume` → back in a second. *"The memory was never in the prompt."*
-5. Lessons feed: `broad` → 0 results → lesson → `rvtrader` → 3 comps (self-correction). GC feed:
-   listing SOLD → facts contradicted → recommendation moved.
-6. Nimble = eyes, Liquid = memory GC, RawTree = state + observability. *Lethe: agents that forget on purpose.*
+## Project layout
+
+Commands in this README are run from the repository root. That is the tree the root tests, dashboard, and `python -m lethe.runtime.main` import.
+
+```
+.
+├── README.md
+├── requirements.txt
+├── .env.example
+├── baseline/naive_agent.py      append-everything baseline
+├── dashboard/                   FastAPI app and static UI
+├── data/inventory.csv           seed units (U01 to U10)
+├── fixtures/nimble/listings.json
+├── missions/rv_pricing.yaml     sample mission
+├── rawtree/README.md            table layout and example SQL
+├── tests/                       GC rules, context budget, resume
+└── lethe/                       importable package
+    ├── config.py
+    ├── models.py
+    ├── agents/                  chief, scout, auditor
+    ├── llm/                     provider interface, mock, OpenAI-compat, Anthropic, Ollama
+    ├── memory/                  librarian, context assembly, price stats
+    ├── runtime/                 CLI, cycle loop, events, mission loading
+    ├── store/                   RawTree client, SQL, local JSONL
+    └── tools/                   Nimble client and unused FLUX client
+```
+
+The repository also contains a nested snapshot under `lethe/` (`lethe/lethe/`, `lethe/tests/`, `lethe/dashboard/`, and related files). `pytest` from the root collects both `tests/` and `lethe/tests/`. Prefer the root tree when running or reading the current code: several root modules have later fixes that the nested copy does not.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+The suite forces `MOCK=1`. It covers:
+
+- fact create, supersede, promote, contradict-and-cascade, audit eviction, and TTL expiry
+- context staying under budget, ranking task units first, and truncating a huge ledger
+- resume after a process drop, Finding Card size, and the per-call token budget
+
+There is no CI workflow in the repository. Live Nimble, Groq, Ollama, RawTree, and FLUX paths are not covered by these tests.
+
+## Limitations
+
+- The sample mission is used-vehicle pricing. Other jobs need a new YAML file, inventory, fixtures or live sources, and auditor rules that match that domain.
+- `MOCK=1` uses a rule-based LLM. Token counts are estimates of the prompt that would have been sent. They are useful for comparing Lethe with the naive baseline. They are not live-provider usage numbers.
+- Live extraction quality depends on the chosen model and on Nimble page content. The auditor can reject comps with missing year, price, or a bad model match.
+- Region checks use a state adjacency list, not a mile radius. The sample mission sets `region_strict: false`, so out-of-region comps can still be accepted.
+- `radius_miles` is stored on the mission and copied into ledger constraints. The auditor does not compute distance from it.
+- The dashboard cost figure is an estimate: `$0.40` per million input tokens and `$1.60` per million output tokens. It is not a bill from any provider.
+- `reset` deletes the local JSONL directory. It does not clear RawTree. The live-mode guard in `reset` also references a settings field that does not exist, so use a new `RUN_ID` for RawTree instead of relying on `reset`.
+- FLUX image generation is implemented as a client and is not part of the pricing cycle.
+- This repository has no license file.
+
+A sample live-cycle event log is checked in at `lethe/.lethe_state_live/`. It is a recorded run, not a benchmark suite.
