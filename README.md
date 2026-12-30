@@ -300,23 +300,23 @@ MOCK=1 python scripts/profile.py
 
 `--smoke` uses store sizes 20 and 40 and is the CI path. The full run uses 100, 1,000, and 10,000 seeded entries. Each full run writes a timestamped JSON file under `eval/results/`.
 
-The table below is from the offline `MOCK=1` run that wrote `eval/results/scaling_benchmark_20261230T190851Z.json`. Hardware: Linux x86_64, Intel Xeon Processor, 4 CPUs, Python 3.12.3. Query latency is wall-clock time for `LocalStore.active_facts` after the horizon, 40 iterations per size. All three sizes finished.
+The table below is from the offline `MOCK=1` run that wrote `eval/results/scaling_benchmark_20261230T191410Z.json`. Hardware: Linux x86_64, Intel Xeon Processor, 4 CPUs, Python 3.12.3. Query latency is wall-clock time for `LocalStore.active_facts` after the horizon, 40 iterations per size. All three sizes finished.
 
 | store size | retrieval precision | retrieval recall | stale-fact eviction accuracy | query p50 ms | query p95 ms |
 |---:|---:|---:|---:|---:|---:|
-| 100 | 1.000 | 1.000 | 1.000 | 0.204 | 0.378 |
-| 1000 | 1.000 | 1.000 | 1.000 | 2.032 | 2.110 |
-| 10000 | 1.000 | 1.000 | 1.000 | 28.195 | 30.017 |
+| 100 | 1.000 | 1.000 | 1.000 | 0.344 | 0.411 |
+| 1000 | 1.000 | 1.000 | 1.000 | 1.977 | 2.320 |
+| 10000 | 1.000 | 1.000 | 1.000 | 26.923 | 28.080 |
 
-`scripts/profile.py` runs cProfile over store lookups, librarian updates, contradiction, GC sweep, and audit eviction. That profile showed `LocalStore.active_facts` rebuilding every fact from `facts.jsonl` on each query, with most of the time in JSON decoding and timestamp parsing. The store now keeps the latest fact map until `facts.jsonl` changes, builds `Fact` objects only for the latest row of each id, and parses timestamps with `datetime.fromisoformat` before falling back to the previous parser. Query results are unchanged.
+`scripts/profile.py` runs cProfile over store lookups, librarian updates, contradiction, GC sweep, and audit eviction. That profile showed `LocalStore.active_facts` rebuilding every fact from `facts.jsonl` on each query, with most of the time in JSON decoding and timestamp parsing. The store now keeps the latest fact map until `facts.jsonl` changes, builds `Fact` objects only for the latest row of each id, and compares parsed timestamps when choosing that row. Timestamp parsing uses `datetime.fromisoformat` before falling back to the previous parser. Query results are unchanged.
 
-The same full benchmark was run before that change (`eval/results/scaling_benchmark_20261230T190358Z.json`) and after it. Measured query p95:
+The full benchmark was run before the lookup cache (`eval/results/scaling_benchmark_20261230T190358Z.json`) and again after the timestamp comparison fix. Measured query p95:
 
 | store size | p95 ms before | p95 ms after |
 |---:|---:|---:|
-| 100 | 6.868 | 0.378 |
-| 1000 | 110.443 | 2.110 |
-| 10000 | 1116.412 | 30.017 |
+| 100 | 6.868 | 0.411 |
+| 1000 | 110.443 | 2.320 |
+| 10000 | 1116.412 | 28.080 |
 
 ## Tests
 
@@ -324,7 +324,7 @@ The same full benchmark was run before that change (`eval/results/scaling_benchm
 .venv/bin/python -m pytest -q
 ```
 
-The suite forces `MOCK=1`. `python -m pytest -q` currently reports 29 passed. It covers:
+The suite forces `MOCK=1`. `python -m pytest -q` currently reports 33 passed. It covers:
 
 - fact create, supersede, promote, contradict-and-cascade, audit eviction, and TTL expiry
 - conflicting price updates, sold-listing cascade after a price change, and low-confidence eviction
@@ -332,6 +332,7 @@ The suite forces `MOCK=1`. `python -m pytest -q` currently reports 29 passed. It
 - resume after a process drop, Finding Card size, and the per-call token budget
 - the offline eval check functions and `evals/run_eval.py --ci`
 - the scaling benchmark smoke path
+- local store latest-row selection, mixed timestamps, and cache invalidation
 
 GitHub Actions workflow `.github/workflows/ci.yml` runs on push to `main` and on pull request. It installs `requirements.txt` on Python 3.12, runs `python -m pytest -q`, then `MOCK=1 python evals/run_eval.py --ci`, then `MOCK=1 python eval/scaling_benchmark.py --smoke`. Live Nimble, Groq, Ollama, RawTree, and FLUX paths are not covered by these tests.
 
