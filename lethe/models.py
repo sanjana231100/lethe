@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -26,6 +26,13 @@ def iso(dt: datetime | None = None) -> str:
 
 def parse_ts(s: str) -> datetime:
     s = s.replace("T", " ").replace("Z", "")
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        pass
     for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
         try:
             return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
@@ -78,7 +85,6 @@ class Fact(BaseModel):
         return hashlib.sha1(f"{subject}|{predicate}".encode()).hexdigest()[:16]
 
     def expires_at(self) -> datetime:
-        from datetime import timedelta
         return parse_ts(self.observed_at) + timedelta(seconds=self.ttl_seconds)
 
     def is_expired(self, at: datetime | None = None) -> bool:
