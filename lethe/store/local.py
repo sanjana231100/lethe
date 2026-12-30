@@ -78,21 +78,26 @@ class LocalStore(StateStore):
             return dict(cached)
 
         latest_rows: dict[str, dict[str, Any]] = {}
+        latest_ts: dict[str, datetime] = {}
         for r in self._read(self.facts_path):
             if r.get("run_id", run_id) != run_id:
                 continue
-            fact_id = r.get("fact_id")
+            row = r
+            fact_id = row.get("fact_id")
             if not fact_id:
-                fact = Fact(**r)
-                fact_id = fact.fact_id
-                cur_row = latest_rows.get(fact_id)
-                if cur_row is None or fact.ts >= str(cur_row.get("ts", "")):
-                    latest_rows[fact_id] = r
-                continue
-            cur_row = latest_rows.get(fact_id)
-            ts = str(r.get("ts", ""))
-            if cur_row is None or ts >= str(cur_row.get("ts", "")):
-                latest_rows[fact_id] = r
+                subject = row.get("subject")
+                predicate = row.get("predicate")
+                if subject and predicate:
+                    fact_id = Fact.make_id(str(subject), str(predicate))
+                    row = dict(row)
+                    row["fact_id"] = fact_id
+                else:
+                    fact_id = Fact(**row).fact_id
+            ts = parse_ts(str(row["ts"])) if row.get("ts") else now()
+            prev = latest_ts.get(fact_id)
+            if prev is None or ts >= prev:
+                latest_rows[fact_id] = row
+                latest_ts[fact_id] = ts
         latest = {fact_id: Fact(**row) for fact_id, row in latest_rows.items()}
         self._latest_cache[run_id] = latest
         return dict(latest)
