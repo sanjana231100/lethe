@@ -1,0 +1,324 @@
+{
+  "elapsed_s": 205.352,
+  "finished_at": "2026-12-30T19:03:58Z",
+  "hardware": {
+    "cpu_count": 4,
+    "machine": "x86_64",
+    "processor": "Intel(R) Xeon(R) Processor",
+    "python": "3.12.3",
+    "release": "6.12.120+",
+    "system": "Linux"
+  },
+  "horizon_rounds": 6,
+  "latency_iterations": 40,
+  "mode": "MOCK=1",
+  "offline": true,
+  "ok": true,
+  "rows": [
+    {
+      "active_facts": 120,
+      "horizon": {
+        "gc": {
+          "active": 120,
+          "canon": 0,
+          "evicted": 5,
+          "expired": 0,
+          "working": 120
+        },
+        "groups": {
+          "expire": 5,
+          "sold": 10,
+          "update": 20,
+          "weak": 5
+        },
+        "rounds": 6,
+        "stale_checks": 40
+      },
+      "latency": {
+        "active_facts": 120,
+        "iterations": 40,
+        "p50_ms": 4.066,
+        "p95_ms": 6.868,
+        "samples_ms": [
+          3.817,
+          4.068,
+          3.929,
+          4.208,
+          3.963,
+          3.979,
+          3.921,
+          3.896,
+          3.937,
+          4.066,
+          3.824,
+          4.807,
+          5.425,
+          6.719,
+          6.728,
+          6.963,
+          7.047,
+          6.863,
+          5.019,
+          4.571,
+          3.923,
+          5.542,
+          3.846,
+          3.78,
+          3.891,
+          3.764,
+          4.02,
+          5.285,
+          3.85,
+          4.315,
+          3.922,
+          4.185,
+          4.066,
+          4.01,
+          4.752,
+          5.517,
+          4.085,
+          3.64,
+          4.017,
+          4.987
+        ]
+      },
+      "query_p50_ms": 4.066,
+      "query_p95_ms": 6.868,
+      "retrieval": {
+        "gold": 120,
+        "precision": 1.0,
+        "recall": 1.0,
+        "retrieved": 120,
+        "true_positives": 120
+      },
+      "retrieval_precision": 1.0,
+      "retrieval_recall": 1.0,
+      "seeded_facts": 100,
+      "stale_eviction": {
+        "accuracy": 1.0,
+        "passed": 40,
+        "passed_by_kind": {
+          "contradict": 10,
+          "evict": 5,
+          "expire": 5,
+          "supersede": 20
+        },
+        "total": 40,
+        "total_by_kind": {
+          "contradict": 10,
+          "evict": 5,
+          "expire": 5,
+          "supersede": 20
+        }
+      },
+      "stale_eviction_accuracy": 1.0,
+      "store_size": 100
+    },
+    {
+      "active_facts": 1200,
+      "horizon": {
+        "gc": {
+          "active": 1200,
+          "canon": 0,
+          "evicted": 50,
+          "expired": 0,
+          "working": 1200
+        },
+        "groups": {
+          "expire": 50,
+          "sold": 100,
+          "update": 200,
+          "weak": 50
+        },
+        "rounds": 6,
+        "stale_checks": 400
+      },
+      "latency": {
+        "active_facts": 1200,
+        "iterations": 40,
+        "p50_ms": 82.148,
+        "p95_ms": 110.443,
+        "samples_ms": [
+          67.789,
+          74.571,
+          73.283,
+          62.926,
+          87.229,
+          64.469,
+          63.62,
+          67.769,
+          68.498,
+          94.221,
+          98.639,
+          103.207,
+          82.265,
+          70.402,
+          99.865,
+          77.675,
+          71.333,
+          82.031,
+          84.799,
+          86.982,
+          87.238,
+          81.157,
+          76.709,
+          110.414,
+          111.0,
+          86.916,
+          65.39,
+          82.326,
+          72.488,
+          69.259,
+          64.693,
+          98.151,
+          102.097,
+          96.921,
+          97.578,
+          137.363,
+          82.01,
+          57.886,
+          90.819,
+          100.128
+        ]
+      },
+      "query_p50_ms": 82.148,
+      "query_p95_ms": 110.443,
+      "retrieval": {
+        "gold": 1200,
+        "precision": 1.0,
+        "recall": 1.0,
+        "retrieved": 1200,
+        "true_positives": 1200
+      },
+      "retrieval_precision": 1.0,
+      "retrieval_recall": 1.0,
+      "seeded_facts": 1000,
+      "stale_eviction": {
+        "accuracy": 1.0,
+        "passed": 400,
+        "passed_by_kind": {
+          "contradict": 100,
+          "evict": 50,
+          "expire": 50,
+          "supersede": 200
+        },
+        "total": 400,
+        "total_by_kind": {
+          "contradict": 100,
+          "evict": 50,
+          "expire": 50,
+          "supersede": 200
+        }
+      },
+      "stale_eviction_accuracy": 1.0,
+      "store_size": 1000
+    },
+    {
+      "active_facts": 12000,
+      "horizon": {
+        "gc": {
+          "active": 12000,
+          "canon": 0,
+          "evicted": 500,
+          "expired": 0,
+          "working": 12000
+        },
+        "groups": {
+          "expire": 500,
+          "sold": 1000,
+          "update": 2000,
+          "weak": 500
+        },
+        "rounds": 6,
+        "stale_checks": 4000
+      },
+      "latency": {
+        "active_facts": 12000,
+        "iterations": 40,
+        "p50_ms": 695.493,
+        "p95_ms": 1116.412,
+        "samples_ms": [
+          760.044,
+          667.74,
+          696.826,
+          605.531,
+          634.369,
+          598.382,
+          651.986,
+          625.229,
+          624.554,
+          620.407,
+          646.9,
+          642.613,
+          755.278,
+          978.435,
+          829.462,
+          750.092,
+          1031.534,
+          689.651,
+          744.346,
+          1130.579,
+          1116.05,
+          826.087,
+          572.012,
+          694.16,
+          629.361,
+          878.272,
+          1123.296,
+          732.276,
+          841.91,
+          648.843,
+          833.732,
+          753.25,
+          825.488,
+          802.448,
+          601.179,
+          780.087,
+          544.823,
+          650.26,
+          598.068,
+          520.983
+        ]
+      },
+      "query_p50_ms": 695.493,
+      "query_p95_ms": 1116.412,
+      "retrieval": {
+        "gold": 12000,
+        "precision": 1.0,
+        "recall": 1.0,
+        "retrieved": 12000,
+        "true_positives": 12000
+      },
+      "retrieval_precision": 1.0,
+      "retrieval_recall": 1.0,
+      "seeded_facts": 10000,
+      "stale_eviction": {
+        "accuracy": 1.0,
+        "passed": 4000,
+        "passed_by_kind": {
+          "contradict": 1000,
+          "evict": 500,
+          "expire": 500,
+          "supersede": 2000
+        },
+        "total": 4000,
+        "total_by_kind": {
+          "contradict": 1000,
+          "evict": 500,
+          "expire": 500,
+          "supersede": 2000
+        }
+      },
+      "stale_eviction_accuracy": 1.0,
+      "store_size": 10000
+    }
+  ],
+  "seed": 42,
+  "sizes": [
+    100,
+    1000,
+    10000
+  ],
+  "smoke": false,
+  "started_at": "2026-12-30T19:00:33Z"
+}

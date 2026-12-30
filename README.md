@@ -195,6 +195,8 @@ From the repository root:
 .venv/bin/uvicorn dashboard.app:app --port 8000   # http://localhost:8000
 .venv/bin/python -m pytest -q
 MOCK=1 .venv/bin/python evals/run_eval.py
+MOCK=1 .venv/bin/python eval/scaling_benchmark.py
+MOCK=1 .venv/bin/python scripts/profile.py
 ```
 
 `once`, `run`, `resume`, and `status` accept `--quiet` to hide per-event console lines.
@@ -241,7 +243,9 @@ Commands in this README are run from the repository root. That is the tree the r
 ├── rawtree/README.md            table layout and example SQL
 ├── tests/                       GC rules, context budget, resume, eval checks
 ├── evals/                       offline eval and latency suite
-├── .github/workflows/ci.yml     pytest and MOCK=1 eval on push and pull request
+├── eval/                        scaling benchmark and timestamped results
+├── scripts/profile.py           cProfile run for store and GC paths
+├── .github/workflows/ci.yml     pytest, MOCK=1 eval, and scaling smoke on push and pull request
 └── lethe/                       importable package
     ├── config.py
     ├── models.py
@@ -284,21 +288,53 @@ Memory, contradiction, and recovery checks: pass rate 6/6.
 
 The same tables are in `evals/results/eval_summary.md`. Machine-readable output is in `evals/results/eval_summary.json`.
 
+## Scaling benchmark
+
+`eval/scaling_benchmark.py` measures the local JSONL store on CPU with `MOCK=1`. It needs no API keys. A fixed seed (`42`) builds synthetic facts, then a long horizon of price updates, sold-listing contradictions, TTL expiry, and low-confidence eviction. After that horizon the script scores retrieval precision and recall against the seeded gold facts, scores stale-fact eviction accuracy, and records p50 and p95 `active_facts` query latency.
+
+```bash
+MOCK=1 python eval/scaling_benchmark.py
+MOCK=1 python eval/scaling_benchmark.py --smoke
+MOCK=1 python scripts/profile.py
+```
+
+`--smoke` uses store sizes 20 and 40 and is the CI path. The full run uses 100, 1,000, and 10,000 seeded entries. Each full run writes a timestamped JSON file under `eval/results/`.
+
+The table below is from the offline `MOCK=1` run that wrote `eval/results/scaling_benchmark_20261230T191410Z.json`. Hardware: Linux x86_64, Intel Xeon Processor, 4 CPUs, Python 3.12.3. Query latency is wall-clock time for `LocalStore.active_facts` after the horizon, 40 iterations per size. All three sizes finished.
+
+| store size | retrieval precision | retrieval recall | stale-fact eviction accuracy | query p50 ms | query p95 ms |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 1.000 | 1.000 | 1.000 | 0.344 | 0.411 |
+| 1000 | 1.000 | 1.000 | 1.000 | 1.977 | 2.320 |
+| 10000 | 1.000 | 1.000 | 1.000 | 26.923 | 28.080 |
+
+`scripts/profile.py` runs cProfile over store lookups, librarian updates, contradiction, GC sweep, and audit eviction. That profile showed `LocalStore.active_facts` rebuilding every fact from `facts.jsonl` on each query, with most of the time in JSON decoding and timestamp parsing. The store now keeps the latest fact map until `facts.jsonl` changes, builds `Fact` objects only for the latest row of each id, and compares parsed timestamps when choosing that row. Timestamp parsing uses `datetime.fromisoformat` before falling back to the previous parser. Query results are unchanged.
+
+The full benchmark was run before the lookup cache (`eval/results/scaling_benchmark_20261230T190358Z.json`) and again after the timestamp comparison fix. Measured query p95:
+
+| store size | p95 ms before | p95 ms after |
+|---:|---:|---:|
+| 100 | 6.868 | 0.411 |
+| 1000 | 110.443 | 2.320 |
+| 10000 | 1116.412 | 28.080 |
+
 ## Tests
 
 ```bash
 .venv/bin/python -m pytest -q
 ```
 
-The suite forces `MOCK=1`. `python -m pytest -q` currently reports 27 passed. It covers:
+The suite forces `MOCK=1`. `python -m pytest -q` currently reports 33 passed. It covers:
 
 - fact create, supersede, promote, contradict-and-cascade, audit eviction, and TTL expiry
 - conflicting price updates, sold-listing cascade after a price change, and low-confidence eviction
 - context staying under budget, ranking task units first, and truncating a huge ledger
 - resume after a process drop, Finding Card size, and the per-call token budget
 - the offline eval check functions and `evals/run_eval.py --ci`
+- the scaling benchmark smoke path
+- local store latest-row selection, mixed timestamps, and cache invalidation
 
-GitHub Actions workflow `.github/workflows/ci.yml` runs on push to `main` and on pull request. It installs `requirements.txt` on Python 3.12, runs `python -m pytest -q`, then `MOCK=1 python evals/run_eval.py --ci`. Live Nimble, Groq, Ollama, RawTree, and FLUX paths are not covered by these tests.
+GitHub Actions workflow `.github/workflows/ci.yml` runs on push to `main` and on pull request. It installs `requirements.txt` on Python 3.12, runs `python -m pytest -q`, then `MOCK=1 python evals/run_eval.py --ci`, then `MOCK=1 python eval/scaling_benchmark.py --smoke`. Live Nimble, Groq, Ollama, RawTree, and FLUX paths are not covered by these tests.
 
 ## Limitations
 

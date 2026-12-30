@@ -24,6 +24,8 @@ class LocalStore(StateStore):
         self.dir.mkdir(parents=True, exist_ok=True)
         self.events_path = self.dir / "events.jsonl"
         self.facts_path = self.dir / "facts.jsonl"
+        self._facts_stamp: tuple[int, int] | None = None
+        self._latest_cache: dict[str, dict[str, Fact]] = {}
 
     # ------------------------------------------------------------------ writes
     async def append_events(self, events: list[Event]) -> None:
@@ -35,6 +37,8 @@ class LocalStore(StateStore):
         with self.facts_path.open("a") as f:
             for fact in facts:
                 f.write(json.dumps(fact.model_dump(), default=str) + "\n")
+        self._facts_stamp = None
+        self._latest_cache.clear()
 
     # ------------------------------------------------------------------ raw reads
     def _read(self, path: Path) -> list[dict[str, Any]]:
@@ -57,17 +61,46 @@ class LocalStore(StateStore):
             rows = [r for r in rows if r.get("run_id") == run_id]
         return rows
 
+    def _facts_file_stamp(self) -> tuple[int, int]:
+        if not self.facts_path.exists():
+            return (0, 0)
+        st = self.facts_path.stat()
+        return (st.st_mtime_ns, st.st_size)
+
     def _latest_facts(self, run_id: str) -> dict[str, Fact]:
         """Latest version per fact_id (mirrors argMax(..., ts) in the pipe)."""
-        latest: dict[str, Fact] = {}
+        stamp = self._facts_file_stamp()
+        if self._facts_stamp != stamp:
+            self._latest_cache = {}
+            self._facts_stamp = stamp
+        cached = self._latest_cache.get(run_id)
+        if cached is not None:
+            return dict(cached)
+
+        latest_rows: dict[str, dict[str, Any]] = {}
+        latest_ts: dict[str, datetime] = {}
         for r in self._read(self.facts_path):
             if r.get("run_id", run_id) != run_id:
                 continue
-            f = Fact(**r)
-            cur = latest.get(f.fact_id)
-            if cur is None or f.ts >= cur.ts:
-                latest[f.fact_id] = f
-        return latest
+            row = r
+            fact_id = row.get("fact_id")
+            if not fact_id:
+                subject = row.get("subject")
+                predicate = row.get("predicate")
+                if subject and predicate:
+                    fact_id = Fact.make_id(str(subject), str(predicate))
+                    row = dict(row)
+                    row["fact_id"] = fact_id
+                else:
+                    fact_id = Fact(**row).fact_id
+            ts = parse_ts(str(row["ts"])) if row.get("ts") else now()
+            prev = latest_ts.get(fact_id)
+            if prev is None or ts >= prev:
+                latest_rows[fact_id] = row
+                latest_ts[fact_id] = ts
+        latest = {fact_id: Fact(**row) for fact_id, row in latest_rows.items()}
+        self._latest_cache[run_id] = latest
+        return dict(latest)
 
     # ------------------------------------------------------------------ pipes
     async def current_ledger(self, run_id: str) -> Ledger | None:

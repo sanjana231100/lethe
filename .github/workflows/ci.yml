@@ -19,3 +19,5 @@ jobs:
         run: python -m pytest -q
       - name: Run offline eval suite
         run: MOCK=1 python evals/run_eval.py --ci
+      - name: Run scaling benchmark smoke
+        run: MOCK=1 python eval/scaling_benchmark.py --smoke
