@@ -28,6 +28,11 @@ async def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
 
+@app.get("/health")
+async def health() -> dict:
+    return {"status": "ok"}
+
+
 @app.get("/api/config")
 async def config() -> dict:
     return {**settings.summary(), "naive_run_id": f"naive-{settings.run_id}"}

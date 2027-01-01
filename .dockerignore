@@ -1,0 +1,23 @@
+**
+!requirements.txt
+!lethe/
+!dashboard/
+!baseline/
+!data/
+!fixtures/
+!missions/
+
+# Duplicate nested copies and private or generated files
+lethe/lethe/
+lethe/tests/
+**/.env
+**/.env.*
+**/.lethe_state*/
+**/.git
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/*.log
+**/.DS_Store

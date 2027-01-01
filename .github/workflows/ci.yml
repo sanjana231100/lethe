@@ -21,3 +21,23 @@ jobs:
         run: MOCK=1 python evals/run_eval.py --ci
       - name: Run scaling benchmark smoke
         run: MOCK=1 python eval/scaling_benchmark.py --smoke
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t lethe:local .
+      - name: Start and wait for health check
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 90
+          curl -fsS http://localhost:8000/health
+      - name: Show logs on failure
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose down -v --remove-orphans
