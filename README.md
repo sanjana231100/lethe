@@ -226,6 +226,18 @@ MOCK=0 RUN_ID=demo LLM_PROVIDER=groq .venv/bin/python -m lethe.runtime.main run
 
 Use a new `RUN_ID` when you want a clean RawTree history. RawTree writes are append-only.
 
+## Run with Docker
+
+Run the offline runtime and dashboard with one command. No API keys are needed.
+
+```bash
+docker compose up --build
+```
+
+Open [http://localhost:8000](http://localhost:8000). The health check is at [http://localhost:8000/health](http://localhost:8000/health). Use `LETHE_PORT=8001 docker compose up --build` if port 8000 is taken.
+
+`docker compose down` stops the containers and keeps the runtime state in a Docker volume. `docker compose down -v` also deletes that state.
+
 ## Project layout
 
 Commands in this README are run from the repository root. That is the tree the root tests, dashboard, and `python -m lethe.runtime.main` import.
